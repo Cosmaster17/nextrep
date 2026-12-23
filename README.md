@@ -8,19 +8,28 @@ classifies exercises as **Sale**, **Pilota automatico**, **Stallo**, **Calo** or
 micro-change per key exercise, and prepares a routine copy only after the user
 approves each change.
 
-This repository currently contains a local MVP:
+This repository contains the NextRep MVP, deployed on Vercel (`cosimo8/nextrep`, https://nextrep-swart.vercel.app) with Hevy OAuth and real import verified live on the owner's account on 23 Dec 2026:
 
 - demo mode based on the 21 Dec 2026 verdict, with verdict / evidence / diff
   approve-reject screens;
 - real Hevy import for a connected account: server-only paginated workout and
   routine fetch, defensive normalization, deterministic verdict on the real
-  history and a local routine-diff preview (implemented locally 23 Dec 2026,
-  awaiting deploy and live payload verification; no Hevy writes);
+  history and a local routine-diff preview (deployed 23 Dec 2026, commit
+  `77e1b03a0d558dc51f1b7c9e6fcf8c93f48dd7d2`; owner dashboard verified live:
+  26 workouts, 6 routines, latest verdict 225 reps / 4,800 kg / 18 sets;
+  approve marks changes locally, writing requires explicit confirmation);
+- approved routine-copy creation (implemented locally 23 Dec 2026, awaiting
+  deploy + live owner approval): server re-imports and re-derives the diff,
+  validates routine fingerprint + approved change ids (409 if changed, no
+  write), preserves warmup/superset/rest/notes/rep_range, anti-duplicate
+  check, POST /v1/routines only after explicit UI confirmation, read-back
+  verification; original routine never modified;
 - deterministic TypeScript progression engine with tests;
 - Hevy OAuth authorize, callback and refresh route structure;
 - Hevy webhook route with HMAC verification and local idempotency;
 - Supabase Postgres schema for production persistence;
-- no real credentials and no Hevy writes in this code as committed.
+- no real credentials in this code; Hevy writes happen only through the
+  approved routine-copy flow above.
 
 ## Run locally
 
@@ -105,7 +114,7 @@ their own Hevy accounts, so demo mode is a supplement, not a substitute.
 
 ## Deploy on Vercel
 
-This project has not been deployed as part of the local MVP.
+Production is deployed from `Cosmaster17/nextrep` `main` to Vercel team `cosimo8`, canonical URL https://nextrep-swart.vercel.app, with Hevy OAuth configured and real import verified live on the owner account (23 Dec 2026). The steps below describe the setup for a new deployment.
 
 1. Create or connect a GitHub repository owned by the project owner.
 2. Import the repository into Vercel as a Next.js project.
@@ -168,12 +177,11 @@ supabase/schema.sql                      Production tables, indexes and RLS
 
 ## What remains before a real Hevy Labs submission
 
-1. Deploy the local real-import build and verify live Hevy payload shapes,
-   refresh rotation and the verdict on the owner's connected history.
+1. Real import is deployed and verified live on the owner's history; still verify refresh rotation and sparse histories with non-owner accounts.
 2. Move token/session and webhook storage to Supabase with per-user refresh
    locking.
-3. Implement routine-copy creation through Hevy only after explicit approval,
-   with read-back verification and audit logging.
+3. Deploy routine-copy creation and verify it live with the owner's explicit
+   approval; add audit logging with Supabase persistence.
 4. Process queued webhook events and verify prescription outcomes after the
    next comparable workout.
 5. Add disconnect/data deletion, privacy policy and support page.

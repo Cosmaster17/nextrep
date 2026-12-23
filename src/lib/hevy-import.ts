@@ -7,6 +7,7 @@ import {
   type Routine,
   type RoutineChange,
 } from "./engine";
+import { routineFingerprint } from "./hevy-routine-copy";
 
 /**
  * Pure normalization of Hevy API payloads into engine inputs.
@@ -53,6 +54,7 @@ export interface HevyImportResult {
   summary: ImportSummary | null;
   assessments: ExerciseAssessment[];
   routine: Routine | null;
+  routineFingerprint: string;
   changes: RoutineChange[];
 }
 
@@ -318,6 +320,7 @@ export function buildImportResult(
     summary,
     assessments,
     routine,
+    routineFingerprint: routineFingerprint(routine, changes),
     changes,
   };
 }

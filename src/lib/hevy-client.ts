@@ -42,16 +42,18 @@ export class HevyApiClient {
     this.baseUrl = (options.baseUrl ?? "https://api.hevyapp.com").replace(/\/$/, "");
   }
 
-  private async request(path: string): Promise<unknown> {
+  private async request(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const response = await this.fetchFn(`${this.baseUrl}${path}`, {
-        method: "GET",
+        method: init?.method ?? "GET",
         headers: {
           authorization: `Bearer ${this.accessToken}`,
           accept: "application/json",
+          ...(init?.body !== undefined ? { "content-type": "application/json" } : {}),
         },
+        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
         cache: "no-store",
         signal: controller.signal,
       });
@@ -59,7 +61,7 @@ export class HevyApiClient {
         this.refreshed = true;
         this.accessToken = await this.refresh();
         this.didRefresh = true;
-        return this.request(path);
+        return this.request(path, init);
       }
       if (!response.ok) throw new HevyApiError(response.status);
       return (await response.json()) as unknown;
@@ -96,5 +98,15 @@ export class HevyApiClient {
   /** Up to 50 routines (5 pages × pageSize cap 10). */
   fetchRoutines(): Promise<unknown[]> {
     return this.paginate("routines", 5, 10);
+  }
+
+  /** Create a routine. Only call after explicit user approval + confirmation. */
+  createRoutine(payload: unknown): Promise<unknown> {
+    return this.request("/v1/routines", { method: "POST", body: payload });
+  }
+
+  /** Read back one routine by id (wrapped { routine: {...} }). */
+  getRoutine(routineId: string): Promise<unknown> {
+    return this.request(`/v1/routines/${encodeURIComponent(routineId)}`);
   }
 }

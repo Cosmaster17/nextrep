@@ -40,6 +40,7 @@ interface DashboardData {
   summary: ImportSummary;
   assessments: ExerciseAssessment[];
   routine: Routine | null;
+  routineFingerprint?: string;
   changes: RoutineChange[];
   routineSource?: HevyImportResult["routineSource"];
   importedWorkouts?: number;
@@ -87,6 +88,7 @@ function realData(result: HevyImportResult): DashboardData | null {
     summary: result.summary,
     assessments: result.assessments,
     routine: result.routine,
+    routineFingerprint: result.routineFingerprint,
     changes: result.changes,
     routineSource: result.routineSource,
     importedWorkouts: result.importedWorkouts,
@@ -182,7 +184,7 @@ export function DemoDashboard({
       {state.kind === "real" && (
         <div className="notice success" role="status">
           Dati reali importati da Hevy: {data.importedWorkouts} allenamenti, {data.importedRoutines}{" "}
-          routine. Nessuna scrittura su Hevy: le modifiche restano anteprima finché non le approvi.
+          routine. Nessuna scrittura su Hevy finché non approvi le modifiche e confermi la creazione della copia.
         </div>
       )}
       {state.kind === "empty" && (
@@ -229,6 +231,67 @@ function DashboardView({ data }: { data: DashboardData }) {
   );
   const approved = changes.filter((change) => decisions[change.id] === "approved");
   const rejected = changes.filter((change) => decisions[change.id] === "rejected");
+  const [createState, setCreateState] = useState<
+    | { kind: "idle" }
+    | { kind: "confirming" }
+    | { kind: "creating" }
+    | { kind: "success"; title: string; verified: boolean; alreadyExists: boolean }
+    | { kind: "error"; message: string }
+  >({ kind: "idle" });
+
+  const decide = (changeId: string, decision: ChangeDecision) => {
+    setDecisions((current) => ({ ...current, [changeId]: decision }));
+    setCreateState({ kind: "idle" });
+  };
+
+  const createCopy = async () => {
+    if (!routine || data.mode !== "real" || approved.length === 0) return;
+    setCreateState({ kind: "creating" });
+    try {
+      const response = await fetch("/api/hevy/routine-copy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          routineId: routine.id,
+          routineFingerprint: data.routineFingerprint,
+          approvedChangeIds: approved.map((change) => change.id),
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { ok: true; title: string; verified: boolean; alreadyExists: boolean }
+        | { ok: false; error?: string }
+        | null;
+      if (response.ok && payload?.ok) {
+        setCreateState({
+          kind: "success",
+          title: payload.title,
+          verified: payload.verified,
+          alreadyExists: payload.alreadyExists,
+        });
+      } else {
+        const messages: Record<string, string> = {
+          "diff-changed":
+            "La routine o il diff sono cambiati da quando li hai visti: nessuna scrittura fatta. Ricarica la pagina e approva il nuovo diff.",
+          "hevy-forbidden":
+            "Hevy ha rifiutato la creazione (403): potresti aver raggiunto il limite di routine del tuo piano. Libera spazio su Hevy e riprova.",
+          "session-expired": "Sessione Hevy scaduta: ricollega Hevy e riprova.",
+          "not-copyable":
+            "Questa routine non è copiabile in sicurezza (esercizi senza template Hevy). Nessuna scrittura fatta.",
+        };
+        setCreateState({
+          kind: "error",
+          message:
+            messages[payload && !payload.ok ? (payload.error ?? "") : ""] ??
+            "Creazione non riuscita. Nessuna modifica alla routine originale; puoi riprovare.",
+        });
+      }
+    } catch {
+      setCreateState({
+        kind: "error",
+        message: "Creazione non riuscita per un problema di rete. Puoi riprovare.",
+      });
+    }
+  };
 
   return (
     <>
@@ -318,8 +381,8 @@ function DashboardView({ data }: { data: DashboardData }) {
           <h2>Approva solo ciò che vuoi cambiare</h2>
           <p className="muted">
             {data.mode === "real"
-              ? "Anteprima locale generata dal motore deterministico sui dati importati. Approvare qui non scrive ancora su Hevy."
-              : "Simulazione locale generata dal motore deterministico. Nessun pulsante chiama Hevy."}
+              ? "Diff generato dal motore deterministico sui dati importati. Approvare segna le modifiche: la scrittura su Hevy avviene solo con la conferma esplicita qui sotto."
+              : "Simulazione locale generata dal motore deterministico. In demo nessun pulsante chiama Hevy."}
           </p>
           <div className="diff">
             {changes.map((change) => {
@@ -333,8 +396,8 @@ function DashboardView({ data }: { data: DashboardData }) {
                     <p className="status">{change.safetyNote} Stato: {decision === "approved" ? "approvata" : decision === "rejected" ? "rifiutata" : "in attesa"}.</p>
                   </div>
                   <div className="actions">
-                    <button className="btn approve" onClick={() => setDecisions((current) => ({ ...current, [change.id]: "approved" }))}>Approva</button>
-                    <button className="btn reject" onClick={() => setDecisions((current) => ({ ...current, [change.id]: "rejected" }))}>Rifiuta</button>
+                    <button className="btn approve" onClick={() => decide(change.id, "approved")}>Approva</button>
+                    <button className="btn reject" onClick={() => decide(change.id, "rejected")}>Rifiuta</button>
                   </div>
                 </article>
               );
@@ -353,10 +416,35 @@ function DashboardView({ data }: { data: DashboardData }) {
           </div>
           <div className="summary" aria-live="polite">
             {copy ? (
-              <><strong>Anteprima locale:</strong> creerei “{copy.title}” con {approved.map((change) => change.exerciseName).join(", ")}.
-              {rejected.length > 0 && <> Rifiutate: {rejected.map((change) => change.exerciseName).join(", ")}.</>} Nessuna scrittura reale su Hevy in questa fase.</>
+              <><strong>Routine copia pronta:</strong> “{copy.title}” con {approved.map((change) => change.exerciseName).join(", ")}.
+              {rejected.length > 0 && <> Rifiutate: {rejected.map((change) => change.exerciseName).join(", ")}.</>}</>
             ) : (
-              <><strong>Routine copia non ancora creata.</strong> Approva almeno una modifica per vedere l’anteprima finale.</>
+              <><strong>Routine copia non ancora creata.</strong> Approva almeno una modifica per prepararla.</>
+            )}
+            {data.mode !== "real" && (
+              <p className="muted">In demo la creazione su Hevy è disabilitata: collega Hevy per creare la copia reale.</p>
+            )}
+            {data.mode === "real" && approved.length > 0 && createState.kind === "idle" && (
+              <p><button className="btn approve" onClick={() => setCreateState({ kind: "confirming" })}>Crea routine copia su Hevy</button></p>
+            )}
+            {createState.kind === "confirming" && copy && (
+              <div>
+                <p><strong>Confermi la creazione?</strong> NextRep creerà su Hevy una nuova routine “{copy.title}” con le sole modifiche approvate. La routine originale non verrà modificata.</p>
+                <p className="actions">
+                  <button className="btn approve" onClick={createCopy}>Conferma e crea la copia</button>
+                  <button className="btn reject" onClick={() => setCreateState({ kind: "idle" })}>Annulla</button>
+                </p>
+              </div>
+            )}
+            {createState.kind === "creating" && <p>Creazione della routine copia su Hevy in corso…</p>}
+            {createState.kind === "success" && (
+              <p><strong>{createState.alreadyExists ? "Copia già presente su Hevy:" : "Routine copia creata su Hevy:"}</strong> “{createState.title}”{createState.verified ? " · verificata con read-back" : " · creata, verifica read-back non riuscita: controllala su Hevy"}. L’originale è intatta.</p>
+            )}
+            {createState.kind === "error" && (
+              <div>
+                <p>{createState.message}</p>
+                <p><button className="btn approve" onClick={() => setCreateState({ kind: "confirming" })}>Riprova</button></p>
+              </div>
             )}
           </div>
         </section>
