@@ -8,6 +8,8 @@ export interface HevyTokenBundle {
   username?: string;
   profilePicture?: string;
   scope?: string;
+  /** Supabase users.id once persisted; absent in legacy cookie sessions. */
+  dbUserId?: string;
 }
 
 interface HevyTokenResponse {

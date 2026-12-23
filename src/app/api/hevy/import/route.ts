@@ -3,7 +3,13 @@ import { NextResponse } from "next/server";
 import { getHevyConfig } from "@/lib/config";
 import { HevyApiClient, HevyApiError } from "@/lib/hevy-client";
 import { buildImportResult } from "@/lib/hevy-import";
-import { refreshAccessToken, type HevyTokenBundle } from "@/lib/hevy-oauth";
+import type { HevyTokenBundle } from "@/lib/hevy-oauth";
+import {
+  RefreshContendedError,
+  auditBestEffort,
+  refreshBundle,
+  resolveSession,
+} from "@/lib/supabase";
 import {
   HEVY_SESSION_COOKIE,
   encryptSession,
@@ -30,34 +36,41 @@ export async function GET(request: Request) {
   const { config } = result;
 
   const cookieStore = await cookies();
-  let bundle = readSessionCookie(
+  const cookieBundle = readSessionCookie(
     cookieStore.get(HEVY_SESSION_COOKIE)?.value,
     config.encryptionKey,
   );
-  if (!bundle) {
+  if (!cookieBundle) {
     return NextResponse.json({ ok: false, error: "no-session" }, { status: 401 });
   }
 
-  let rotated = false;
-  const rotate = async (): Promise<string> => {
-    // Refresh tokens rotate and are single-use. Production must serialize
-    // this per user with a database lock (Supabase) before wider rollout.
-    const refreshed = await refreshAccessToken(config, bundle!.refreshToken);
-    bundle = { ...bundle!, ...refreshed };
-    rotated = true;
+  // Supabase is source of truth when configured; legacy cookie sessions are
+  // migrated on this first successful resolve. No Supabase = cookie only.
+  const session = await resolveSession(cookieBundle, config.encryptionKey);
+  let bundle = session.bundle;
+  let cookieStale = session.cookieStale;
+  const rotate = async (force = false): Promise<string> => {
+    // Serialized per user via oauth_tokens.refresh_locked_until when a store
+    // is available; refresh tokens rotate and are single-use.
+    bundle = await refreshBundle({ config, bundle, store: session.store, force });
+    cookieStale = true;
     return bundle.accessToken;
   };
 
   try {
     if (needsRefresh(bundle)) await rotate();
 
-    const client = new HevyApiClient({ accessToken: bundle.accessToken, refresh: rotate });
+    const client = new HevyApiClient({ accessToken: bundle.accessToken, refresh: () => rotate(true) });
     const workoutPayloads = await client.fetchWorkouts();
     const routinePayloads = await client.fetchRoutines();
 
     const verdict = buildImportResult(workoutPayloads, routinePayloads, bundle.username);
+    await auditBestEffort(session.store, bundle.dbUserId ?? null, "import", {
+      workouts: verdict.importedWorkouts,
+      routines: verdict.importedRoutines,
+    });
     const response = NextResponse.json({ ok: true, ...verdict });
-    if (rotated) {
+    if (cookieStale) {
       response.cookies.set(
         HEVY_SESSION_COOKIE,
         encryptSession(bundle as HevyTokenBundle, config.encryptionKey),
@@ -66,6 +79,12 @@ export async function GET(request: Request) {
     }
     return response;
   } catch (error) {
+    if (error instanceof RefreshContendedError) {
+      return NextResponse.json(
+        { ok: false, error: "refresh-in-progress" },
+        { status: 502 },
+      );
+    }
     const status = error instanceof HevyApiError ? error.status : undefined;
     const refreshFailed =
       error instanceof Error && error.message.startsWith("Hevy token request failed");

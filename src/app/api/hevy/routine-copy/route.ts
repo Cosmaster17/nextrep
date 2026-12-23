@@ -3,7 +3,13 @@ import { NextResponse } from "next/server";
 import { getHevyConfig } from "@/lib/config";
 import { HevyApiClient, HevyApiError } from "@/lib/hevy-client";
 import { buildImportResult } from "@/lib/hevy-import";
-import { refreshAccessToken, type HevyTokenBundle } from "@/lib/hevy-oauth";
+import type { HevyTokenBundle } from "@/lib/hevy-oauth";
+import {
+  RefreshContendedError,
+  auditBestEffort,
+  refreshBundle,
+  resolveSession,
+} from "@/lib/supabase";
 import {
   RoutineCopyError,
   buildRoutineCopyPayload,
@@ -62,23 +68,24 @@ export async function POST(request: Request) {
   }
 
   const cookieStore = await cookies();
-  let bundle = readSessionCookie(
+  const cookieBundle = readSessionCookie(
     cookieStore.get(HEVY_SESSION_COOKIE)?.value,
     config.encryptionKey,
   );
-  if (!bundle) {
+  if (!cookieBundle) {
     return NextResponse.json({ ok: false, error: "no-session" }, { status: 401 });
   }
 
-  let rotated = false;
-  const rotate = async (): Promise<string> => {
-    const refreshed = await refreshAccessToken(config, bundle!.refreshToken);
-    bundle = { ...bundle!, ...refreshed };
-    rotated = true;
+  const session = await resolveSession(cookieBundle, config.encryptionKey);
+  let bundle = session.bundle;
+  let cookieStale = session.cookieStale;
+  const rotate = async (force = false): Promise<string> => {
+    bundle = await refreshBundle({ config, bundle, store: session.store, force });
+    cookieStale = true;
     return bundle.accessToken;
   };
   const withSession = (response: NextResponse): NextResponse => {
-    if (rotated) {
+    if (cookieStale) {
       response.cookies.set(
         HEVY_SESSION_COOKIE,
         encryptSession(bundle as HevyTokenBundle, config.encryptionKey),
@@ -90,7 +97,7 @@ export async function POST(request: Request) {
 
   try {
     if (needsRefresh(bundle)) await rotate();
-    const client = new HevyApiClient({ accessToken: bundle.accessToken, refresh: rotate });
+    const client = new HevyApiClient({ accessToken: bundle.accessToken, refresh: () => rotate(true) });
     const workoutPayloads = await client.fetchWorkouts();
     const routinePayloads = await client.fetchRoutines();
     const verdict = buildImportResult(workoutPayloads, routinePayloads, bundle.username);
@@ -139,6 +146,24 @@ export async function POST(request: Request) {
 
     const existing = findExistingCopy(rawRoutines, payload);
     if (existing) {
+      if (session.store && bundle.dbUserId) {
+        await session.store
+          .insertPrescription({
+            dbUserId: bundle.dbUserId,
+            sourceRoutineId: routineId,
+            sourceRoutineTitle: verdict.routine.title,
+            proposedChanges: appliedChanges,
+            decisions: Object.fromEntries(approvedChangeIds.map((id) => [id, "approved"])),
+            status: "verified",
+            createdRoutineId: existing.id,
+          })
+          .catch(() => null);
+      }
+      await auditBestEffort(session.store, bundle.dbUserId ?? null, "routine_copy_already_exists", {
+        routineId: existing.id,
+        title: existing.title,
+        changes: appliedChanges.map((change) => change.id),
+      });
       return withSession(
         NextResponse.json({
           ok: true,
@@ -149,6 +174,22 @@ export async function POST(request: Request) {
           verified: true,
         }),
       );
+    }
+
+    // Record the approved prescription before the Hevy write (best effort:
+    // persistence must never block or duplicate the approved creation).
+    let prescriptionId: string | null = null;
+    if (session.store && bundle.dbUserId) {
+      prescriptionId = await session.store
+        .insertPrescription({
+          dbUserId: bundle.dbUserId,
+          sourceRoutineId: routineId,
+          sourceRoutineTitle: verdict.routine.title,
+          proposedChanges: appliedChanges,
+          decisions: Object.fromEntries(approvedChangeIds.map((id) => [id, "approved"])),
+          status: "proposed",
+        })
+        .catch(() => null);
     }
 
     const created = await client.createRoutine(payload);
@@ -163,6 +204,21 @@ export async function POST(request: Request) {
       }
     }
 
+    if (session.store && prescriptionId) {
+      await session.store
+        .updatePrescription(prescriptionId, {
+          status: verified ? "verified" : "applied",
+          createdRoutineId: createdId,
+        })
+        .catch(() => undefined);
+    }
+    await auditBestEffort(session.store, bundle.dbUserId ?? null, "routine_copy_created", {
+      routineId: createdId,
+      title: payload.routine.title,
+      verified,
+      changes: appliedChanges.map((change) => change.id),
+    });
+
     return withSession(
       NextResponse.json({
         ok: true,
@@ -174,6 +230,22 @@ export async function POST(request: Request) {
       }),
     );
   } catch (error) {
+    await auditBestEffort(session.store, bundle.dbUserId ?? null, "routine_copy_failed", {
+      routineId,
+      error:
+        error instanceof RoutineCopyError
+          ? error.code
+          : error instanceof RefreshContendedError
+            ? "refresh-in-progress"
+            : error instanceof HevyApiError
+              ? `hevy-${error.status}`
+              : "unknown",
+    });
+    if (error instanceof RefreshContendedError) {
+      return withSession(
+        NextResponse.json({ ok: false, error: "refresh-in-progress" }, { status: 502 }),
+      );
+    }
     if (error instanceof RoutineCopyError) {
       const status = error.code === "diff-changed" ? 409 : 422;
       return withSession(NextResponse.json({ ok: false, error: error.code }, { status }));

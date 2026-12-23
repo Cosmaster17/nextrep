@@ -8,26 +8,46 @@ classifies exercises as **Sale**, **Pilota automatico**, **Stallo**, **Calo** or
 micro-change per key exercise, and prepares a routine copy only after the user
 approves each change.
 
-This repository contains the NextRep MVP, deployed on Vercel (`cosimo8/nextrep`, https://nextrep-swart.vercel.app) with Hevy OAuth and real import verified live on the owner's account on 23 Dec 2026:
+This repository contains the NextRep MVP, deployed on Vercel (`cosimo8/nextrep`, https://nextrep-swart.vercel.app) with Hevy OAuth, real import and approved routine-copy creation verified live on the owner's account on 23 Dec 2026:
 
 - demo mode based on the 21 Dec 2026 verdict, with verdict / evidence / diff
   approve-reject screens;
 - real Hevy import for a connected account: server-only paginated workout and
   routine fetch, defensive normalization, deterministic verdict on the real
-  history and a local routine-diff preview (deployed 23 Dec 2026, commit
+  history and a routine diff (deployed 23 Dec 2026, commit
   `77e1b03a0d558dc51f1b7c9e6fcf8c93f48dd7d2`; owner dashboard verified live:
-  26 workouts, 6 routines, latest verdict 225 reps / 4,800 kg / 18 sets;
-  approve marks changes locally, writing requires explicit confirmation);
-- approved routine-copy creation (implemented locally 23 Dec 2026, awaiting
-  deploy + live owner approval): server re-imports and re-derives the diff,
-  validates routine fingerprint + approved change ids (409 if changed, no
-  write), preserves warmup/superset/rest/notes/rep_range, anti-duplicate
-  check, POST /v1/routines only after explicit UI confirmation, read-back
-  verification; original routine never modified;
+  26 workouts, 6 routines at import time, latest verdict 225 reps / 4,800 kg /
+  18 sets);
+- approved routine-copy creation (deployed 23 Dec 2026, commit `cc8f4bb`,
+  Vercel auto-deploy, verified live on the owner's account): server
+  re-imports and re-derives the diff, validates routine fingerprint +
+  approved change ids (409 if changed, no write), preserves
+  warmup/superset/rest/notes/rep_range, anti-duplicate check,
+  POST /v1/routines only after explicit UI confirmation, read-back
+  verification; original routine never modified. Live proof: owner approved
+  Romanian Deadlift 14×8/8/8 → 14.5×6, 14×8, 14×8 and Cable Crunch
+  20×12/12 → 21×10, 20×12, confirmed creation, and
+  "C | Full Body – Volume e completamento · NextRep" was created and verified
+  with read-back; independent API check showed the copy created
+  2026-12-23T18:28:07Z with correct sets and the original unchanged
+  (8 routines total, including a separate non-NextRep routine "Copia").
+  Note: the owner's browser first served the cached local-preview UI;
+  reloading with `?v=routine-copy-1` loaded the new build and approvals were
+  redone before creation;
 - deterministic TypeScript progression engine with tests;
 - Hevy OAuth authorize, callback and refresh route structure;
-- Hevy webhook route with HMAC verification and local idempotency;
-- Supabase Postgres schema for production persistence;
+- Hevy webhook route with HMAC verification and idempotent recording;
+- Supabase persistence layer (implemented locally 23 Dec 2026, **not yet
+  activated live**): server-only PostgREST client with no extra dependency,
+  encrypted token storage in `oauth_tokens`, per-user refresh locking via
+  conditional `refresh_locked_until` claim, webhook idempotency on the
+  `webhook_events` unique key, audit log and prescription records. It
+  activates only when `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` are set;
+  without them the encrypted-cookie session and local webhook store remain
+  the fallback, and legacy cookie sessions migrate to the DB on first
+  import. Activation still requires creating the Supabase project, applying
+  `supabase/schema.sql`, adding the env vars to Vercel secrets and verifying
+  live; `/api/health` reports `supabaseConfigured` (boolean only).
 - no real credentials in this code; Hevy writes happen only through the
   approved routine-copy flow above.
 
@@ -125,8 +145,9 @@ Production is deployed from `Cosmaster17/nextrep` `main` to Vercel team `cosimo8
    testing OAuth again.
 6. Create a Supabase project, apply `supabase/schema.sql`, and add
    `SUPABASE_URL` plus `SUPABASE_SERVICE_ROLE_KEY` to Vercel secrets.
-7. Replace the local encrypted-cookie token session and file webhook store
-   with Supabase-backed storage before opening the app beyond private testing.
+7. Verify Supabase-backed storage live (health flag, OAuth connect, import,
+   refresh-under-lock, webhook duplicate) before opening the app beyond
+   private testing.
 
 ## Architecture
 
@@ -142,7 +163,8 @@ src/lib/hevy-client.ts                   Server-only paginated Hevy API client
 src/lib/hevy-import.ts                   Payload normalization + verdict builder
 src/lib/hevy-session.ts                  Encrypted session cookie helpers
 src/app/api/hevy/import/route.ts         Real import endpoint (no tokens out)
-src/lib/webhook-store.ts                 Local MVP webhook idempotency
+src/lib/supabase.ts                      Server-only PostgREST persistence, refresh lock, audit
+src/lib/webhook-store.ts                 Local fallback webhook idempotency
 src/app/api/hevy/connect/route.ts        OAuth start + signed state cookie
 src/app/api/hevy/callback/route.ts       State check + server token exchange
 src/app/api/hevy/refresh/route.ts        Rotating refresh-token flow
@@ -163,14 +185,17 @@ supabase/schema.sql                      Production tables, indexes and RLS
   It must not invent metrics or write directly to Hevy.
 - OAuth state is random, signed and stored in an httpOnly cookie.
 - Token exchange and refresh happen server-side only.
-- Tokens are encrypted with AES-256-GCM. Production storage belongs in
-  Supabase `oauth_tokens`, with refresh serialized per user because Hevy
-  refresh tokens rotate and are single-use.
+- Tokens are encrypted with AES-256-GCM, in the httpOnly cookie and, when
+  Supabase is configured, in `oauth_tokens` ciphertext columns. Refresh is
+  serialized per user with a conditional lock claim because Hevy refresh
+  tokens rotate and are single-use; contenders wait for the holder's rotated
+  bundle instead of refreshing themselves. The service-role key is
+  server-only and never logged; Supabase errors expose status only.
 - Webhook signatures are verified against the raw body with timing-safe HMAC
   comparison before JSON is trusted.
-- Webhook handling is idempotent by `userId:workoutId`. The local file/memory
-  store is only for MVP development; production must use the unique
-  `webhook_events.idempotency_key` constraint.
+- Webhook handling is idempotent by `userId:workoutId`: unique
+  `webhook_events.idempotency_key` insert when Supabase is configured, local
+  file/memory store as fallback otherwise.
 - Logs and error responses must never contain client secrets, access tokens,
   refresh tokens or full health payloads.
 - User data must not be sold or used to train models.
@@ -178,10 +203,12 @@ supabase/schema.sql                      Production tables, indexes and RLS
 ## What remains before a real Hevy Labs submission
 
 1. Real import is deployed and verified live on the owner's history; still verify refresh rotation and sparse histories with non-owner accounts.
-2. Move token/session and webhook storage to Supabase with per-user refresh
-   locking.
-3. Deploy routine-copy creation and verify it live with the owner's explicit
-   approval; add audit logging with Supabase persistence.
+2. Activate Supabase persistence live: create project, apply schema, set
+   env vars in Vercel, then verify token storage, refresh locking, webhook
+   idempotency and audit/prescription writes on the owner account.
+3. Routine-copy creation is deployed and verified live with the owner's
+   explicit approval; audit/prescription recording is implemented with the
+   Supabase layer and needs the same live activation check.
 4. Process queued webhook events and verify prescription outcomes after the
    next comparable workout.
 5. Add disconnect/data deletion, privacy policy and support page.

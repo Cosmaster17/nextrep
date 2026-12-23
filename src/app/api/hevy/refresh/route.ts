@@ -1,8 +1,16 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getHevyConfig } from "@/lib/config";
-import { decryptJson, encryptJson } from "@/lib/crypto";
-import { refreshAccessToken, type HevyTokenBundle } from "@/lib/hevy-oauth";
+import { encryptJson } from "@/lib/crypto";
+import {
+  HEVY_SESSION_COOKIE,
+  readSessionCookie,
+} from "@/lib/hevy-session";
+import {
+  RefreshContendedError,
+  refreshBundle,
+  resolveSession,
+} from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,20 +25,28 @@ export async function POST(request: Request) {
   }
 
   const cookieStore = await cookies();
-  const encrypted = cookieStore.get("nextrep_hevy_session")?.value;
-  if (!encrypted) {
+  const cookieBundle = readSessionCookie(
+    cookieStore.get(HEVY_SESSION_COOKIE)?.value,
+    result.config.encryptionKey,
+  );
+  if (!cookieBundle) {
     return NextResponse.json({ ok: false, error: "No Hevy session." }, { status: 401 });
   }
 
   try {
-    const current = decryptJson<HevyTokenBundle>(encrypted, result.config.encryptionKey);
-    // Production must hold a per-user database lock here because Hevy refresh
-    // tokens rotate and are single-use.
-    const refreshed = await refreshAccessToken(result.config, current.refreshToken);
+    const session = await resolveSession(cookieBundle, result.config.encryptionKey);
+    // Per-user DB lock when Supabase is configured: Hevy refresh tokens
+    // rotate and are single-use.
+    const refreshed = await refreshBundle({
+      config: result.config,
+      bundle: session.bundle,
+      store: session.store,
+      force: true,
+    });
     const response = NextResponse.json({ ok: true, expiresAt: refreshed.expiresAt });
     response.cookies.set(
-      "nextrep_hevy_session",
-      encryptJson({ ...current, ...refreshed }, result.config.encryptionKey),
+      HEVY_SESSION_COOKIE,
+      encryptJson(refreshed, result.config.encryptionKey),
       {
         httpOnly: true,
         sameSite: "lax",
@@ -40,7 +56,13 @@ export async function POST(request: Request) {
       },
     );
     return response;
-  } catch {
+  } catch (error) {
+    if (error instanceof RefreshContendedError) {
+      return NextResponse.json(
+        { ok: false, error: "Hevy token refresh already in progress." },
+        { status: 502 },
+      );
+    }
     return NextResponse.json({ ok: false, error: "Hevy token refresh failed." }, { status: 502 });
   }
 }

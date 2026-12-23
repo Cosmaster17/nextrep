@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getHevyConfig } from "@/lib/config";
 import { encryptJson, verifySignedValue } from "@/lib/crypto";
 import { exchangeAuthorizationCode } from "@/lib/hevy-oauth";
+import { auditBestEffort, createSupabaseStore } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,9 +31,22 @@ export async function GET(request: Request) {
 
   try {
     const tokens = await exchangeAuthorizationCode(result.config, code);
+    // Persist encrypted tokens in Supabase when configured; the cookie keeps
+    // the bundle plus the db user reference, and remains the fallback when
+    // Supabase is absent or unreachable.
+    const store = createSupabaseStore();
+    if (store) {
+      try {
+        const dbUserId = await store.persistBundle(tokens, result.config.encryptionKey);
+        if (dbUserId) tokens.dbUserId = dbUserId;
+        await auditBestEffort(store, tokens.dbUserId ?? null, "oauth_connected", {
+          username: tokens.username ?? null,
+        });
+      } catch {
+        // Cookie-only session still works; migration retries on first import.
+      }
+    }
     const response = NextResponse.redirect(new URL("/?oauth=connected", origin));
-    // Local MVP session storage. Production: persist encrypted tokens in
-    // Supabase oauth_tokens and keep only an opaque session id in the cookie.
     response.cookies.set(
       "nextrep_hevy_session",
       encryptJson(tokens, result.config.encryptionKey),
