@@ -112,3 +112,16 @@ alter table public.audit_log enable row level security;
 
 -- Intentionally no public policies. Add narrowly scoped policies only if a
 -- future browser client must query Supabase directly; the MVP should not.
+
+-- PostgREST service-role access: bypassing RLS is not enough, table grants
+-- are required (verified live 2026-12-23: without these, writes fail silently
+-- through the app fallback).
+grant select, insert, update, delete on
+  public.users,
+  public.oauth_tokens,
+  public.workout_snapshots,
+  public.exercise_states,
+  public.prescriptions,
+  public.webhook_events,
+  public.audit_log
+to service_role;
