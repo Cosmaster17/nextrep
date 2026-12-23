@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+.env.*.local
+*.log
+.nextrep-webhook-events.json
+.DS_Store
+
+*.tsbuildinfo

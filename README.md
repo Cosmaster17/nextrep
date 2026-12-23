@@ -1,0 +1,177 @@
+# NextRep
+
+**Hevy registra. NextRep decide la prossima mossa.**
+
+NextRep is a closed-loop progression agent for Hevy Labs. After a workout it
+classifies exercises as **Sale**, **Pilota automatico**, **Stallo**, **Calo** or
+**Dati insufficienti**, shows the numerical evidence, proposes one bounded
+micro-change per key exercise, and prepares a routine copy only after the user
+approves each change.
+
+This repository currently contains a local MVP:
+
+- demo mode based on the 21 Dec 2026 verdict, with verdict / evidence / diff
+  approve-reject screens;
+- deterministic TypeScript progression engine with tests;
+- Hevy OAuth authorize, callback and refresh route structure;
+- Hevy webhook route with HMAC verification and local idempotency;
+- Supabase Postgres schema for production persistence;
+- no real credentials, no Hevy writes and no deployment performed by this code
+  as committed.
+
+## Run locally
+
+Requirements: Node.js 20+ and npm.
+
+```bash
+npm install
+npm run dev
+```
+
+Open <http://localhost:3000>. Demo mode works without any environment
+variables. Clicking **Connect Hevy** without OAuth configuration returns to the
+demo with a clear missing-configuration notice instead of crashing.
+
+Verification commands:
+
+```bash
+npm test
+npm run lint
+npm run build
+```
+
+`npm run lint` currently runs the TypeScript compiler in no-emit mode.
+
+## Environment
+
+Copy `.env.example` to `.env.local` and fill values locally or in hosting
+secrets. Never commit `.env.local`.
+
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_APP_URL` | Public origin, for example `http://localhost:3000` locally or the Vercel URL in production. |
+| `HEVY_CLIENT_ID` | OAuth client ID from the Hevy Developer Portal. Server-only. |
+| `HEVY_CLIENT_SECRET` | OAuth client secret and webhook HMAC key. Server-only. |
+| `HEVY_REDIRECT_URI` | Exact callback registered in Hevy, ending in `/api/hevy/callback`. |
+| `TOKEN_ENCRYPTION_KEY` | 32-byte AES key as base64 or 64 hex characters. Server-only. |
+| `SUPABASE_URL` | Planned production database URL. Not required for demo. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Planned server-only database key. Never expose to the browser. |
+
+Generate a token encryption key locally, for example:
+
+```bash
+openssl rand -base64 32
+```
+
+Store the result only in `.env.local` or the hosting secret manager.
+
+## Register the Hevy OAuth app
+
+1. Deploy the app over HTTPS first, or use a stable HTTPS tunnel for testing.
+   Hevy redirect and webhook URLs must be exact and public for real users.
+2. Open the Hevy Developer Portal and create the **NextRep** OAuth app under
+   Cosimo's developer account.
+3. Register the redirect URI exactly:
+
+   ```text
+   https://YOUR_DOMAIN/api/hevy/callback
+   ```
+
+4. Register the webhook URL exactly:
+
+   ```text
+   https://YOUR_DOMAIN/api/hevy/webhook
+   ```
+
+5. Request only these scopes:
+
+   ```text
+   read-workout read-routine modify-routine
+   ```
+
+6. Put the client ID and client secret in Vercel environment variables. Do not
+   paste them into chat, issues, screenshots or this repository.
+7. Set `NEXT_PUBLIC_APP_URL=https://YOUR_DOMAIN` and
+   `HEVY_REDIRECT_URI=https://YOUR_DOMAIN/api/hevy/callback`.
+8. Redeploy, then test connect, callback, refresh and a signed webhook with a
+   non-owner Hevy account before inviting other testers.
+
+Hevy OAuth apps initially work for up to 10 accounts before integration
+review, according to the construction plan. Judges must be able to connect
+their own Hevy accounts, so demo mode is a supplement, not a substitute.
+
+## Deploy on Vercel
+
+This project has not been deployed as part of the local MVP.
+
+1. Create or connect a GitHub repository owned by the project owner.
+2. Import the repository into Vercel as a Next.js project.
+3. Add every server environment variable above in Vercel Project Settings.
+4. Deploy and note the production HTTPS domain.
+5. Register that domain's callback and webhook URLs in Hevy exactly as shown
+   above. If the domain changes, update Hevy and environment variables before
+   testing OAuth again.
+6. Create a Supabase project, apply `supabase/schema.sql`, and add
+   `SUPABASE_URL` plus `SUPABASE_SERVICE_ROLE_KEY` to Vercel secrets.
+7. Replace the local encrypted-cookie token session and file webhook store
+   with Supabase-backed storage before opening the app beyond private testing.
+
+## Architecture
+
+```text
+src/app/page.tsx                         Demo entry point
+src/components/DemoDashboard.tsx         Verdict, evidence and diff UI
+src/lib/demo-data.ts                     21 Dec 2026 demo history and routine
+src/lib/engine.ts                        Deterministic metrics/classification/diff
+src/lib/config.ts                        Server env validation and scopes
+src/lib/crypto.ts                        AES-256-GCM and HMAC helpers
+src/lib/hevy-oauth.ts                    Authorize URL, token exchange, refresh
+src/lib/webhook-store.ts                 Local MVP webhook idempotency
+src/app/api/hevy/connect/route.ts        OAuth start + signed state cookie
+src/app/api/hevy/callback/route.ts       State check + server token exchange
+src/app/api/hevy/refresh/route.ts        Rotating refresh-token flow
+src/app/api/hevy/webhook/route.ts        Raw-body HMAC + fast queued response
+src/app/api/health/route.ts              Non-secret configuration status
+supabase/schema.sql                      Production tables, indexes and RLS
+```
+
+## Safety rules
+
+- The deterministic engine owns numbers, classifications and increment limits.
+- A proposed load increase changes only the first set and is capped at 5% of
+  that set's load.
+- No progression is proposed for **Calo** or **Dati insufficienti**.
+- The original routine is never overwritten by the MVP design. Approved
+  changes produce a separate `· NextRep` routine copy.
+- AI, when added, may prioritize and explain only inside deterministic limits.
+  It must not invent metrics or write directly to Hevy.
+- OAuth state is random, signed and stored in an httpOnly cookie.
+- Token exchange and refresh happen server-side only.
+- Tokens are encrypted with AES-256-GCM. Production storage belongs in
+  Supabase `oauth_tokens`, with refresh serialized per user because Hevy
+  refresh tokens rotate and are single-use.
+- Webhook signatures are verified against the raw body with timing-safe HMAC
+  comparison before JSON is trusted.
+- Webhook handling is idempotent by `userId:workoutId`. The local file/memory
+  store is only for MVP development; production must use the unique
+  `webhook_events.idempotency_key` constraint.
+- Logs and error responses must never contain client secrets, access tokens,
+  refresh tokens or full health payloads.
+- User data must not be sold or used to train models.
+
+## What remains before a real Hevy Labs submission
+
+1. Deploy HTTPS on Vercel and register the Hevy OAuth app with exact URLs.
+2. Move token/session and webhook storage to Supabase with per-user refresh
+   locking.
+3. Import workouts and routines through OAuth, normalize payloads and run the
+   engine on real histories.
+4. Implement routine-copy creation through Hevy only after explicit approval,
+   with read-back verification and audit logging.
+5. Process queued webhook events and verify prescription outcomes after the
+   next comparable workout.
+6. Add disconnect/data deletion, privacy policy and support page.
+7. Test from a clean browser with non-owner Hevy accounts, including sparse
+   histories.
+8. Prepare the public repository, live link, three screenshots and Labs form
+   copy without any secret material.
