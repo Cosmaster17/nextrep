@@ -23,7 +23,7 @@ export default function PrivacyPage() {
       </header>
 
       <section className="card">
-        <div className="eyebrow">Last updated 21 December 2026</div>
+        <div className="eyebrow">Last updated 23 December 2026</div>
         <h2>Your training data stays yours.</h2>
         <p className="proof">
           NextRep is a progression agent built for Hevy Labs. It reads your Hevy
@@ -36,14 +36,14 @@ export default function PrivacyPage() {
 
         <h3>Current status</h3>
         <p className="proof">
-          The public site currently runs a demo with sample data. Hevy OAuth is not
-          yet enabled, so connecting an account is not possible yet and no Hevy
-          data is being collected through this site today. This page describes
-          exactly what will happen when OAuth is switched on, before anyone is
-          invited to connect.
+          Hevy OAuth is live for a small number of test accounts during Hevy
+          Labs evaluation. Without connecting, the site is a demo with sample
+          data and collects no Hevy data. If you connect, the sections below
+          describe exactly what is accessed, stored, and how to disconnect or
+          delete everything NextRep holds about you.
         </p>
 
-        <h3>What NextRep will access, and why</h3>
+        <h3>What NextRep accesses, and why</h3>
         <p className="proof">
           Only three Hevy scopes, shown to you on Hevy&apos;s consent screen:
         </p>
@@ -68,7 +68,7 @@ export default function PrivacyPage() {
           contains only the workout and user identifiers.
         </p>
 
-        <h3>What NextRep will never do</h3>
+        <h3>What NextRep never does</h3>
         <ul className="proof">
           <li>Use your Hevy data to train AI models.</li>
           <li>Sell your data, or share it for advertising.</li>
@@ -78,18 +78,40 @@ export default function PrivacyPage() {
 
         <h3>Storage and security</h3>
         <p className="proof">
-          OAuth tokens are handled server-side only and stored encrypted; the
-          client secret never reaches your browser. Analysis is computed by a
-          deterministic engine, and any AI explanation works from those computed
-          numbers within fixed safety limits. Logs exclude tokens and secrets.
+          OAuth tokens are handled server-side only and stored encrypted
+          (AES-256-GCM) in a Postgres database with row-level security and no
+          public access policies; the client secret and database key never
+          reach your browser. Stored data is limited to your Hevy username,
+          encrypted tokens, workout snapshots, exercise classifications,
+          approved-change prescriptions, webhook event identifiers and an
+          audit log. Analysis is computed by a deterministic engine, and any
+          AI explanation works from those computed numbers within fixed
+          safety limits. Logs exclude tokens and secrets.
         </p>
 
         <h3>Disconnecting and deletion</h3>
         <p className="proof">
-          You can revoke NextRep&apos;s access at any time from your Hevy account
-          settings. When OAuth launches, NextRep will also provide an in-app
-          disconnect that deletes stored tokens and imported data. Until then,
-          no account data exists to delete.
+          In the connected dashboard, under “Account Hevy”, you can choose
+          between two actions, each with an explicit confirmation step:
+        </p>
+        <ul className="proof">
+          <li>
+            <strong>Disconnect Hevy</strong> — deletes the OAuth tokens NextRep
+            stored, marks your account disconnected and closes the session.
+            Your NextRep history (verdicts and prescriptions) is kept, and you
+            can reconnect later.
+          </li>
+          <li>
+            <strong>Delete my NextRep data</strong> — permanently deletes
+            everything NextRep stored about you: tokens, workout snapshots,
+            exercise classifications, prescriptions, webhook events and audit
+            log, and closes the session.
+          </li>
+        </ul>
+        <p className="proof">
+          Neither action touches your Hevy account: workouts and routines on
+          Hevy stay exactly as they are. You can also revoke NextRep&apos;s
+          access at any time from your Hevy account settings.
         </p>
 
         <h3>Not medical advice</h3>

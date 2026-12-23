@@ -200,6 +200,66 @@ export class SupabaseStore {
     return rows?.[0]?.id ?? null;
   }
 
+  /** Identity fields for a db user (webhook cleanup keys), or null. */
+  async getUserIdentity(
+    dbUserId: string,
+  ): Promise<{ hevyUserId: string | null; username: string | null } | null> {
+    const rows = (await this.request(
+      `/users?id=eq.${encodeURIComponent(dbUserId)}&select=hevy_user_id,username`,
+    )) as Array<Record<string, unknown>> | null;
+    const row = rows?.[0];
+    if (!row) return null;
+    return {
+      hevyUserId: typeof row.hevy_user_id === "string" ? row.hevy_user_id : null,
+      username: typeof row.username === "string" ? row.username : null,
+    };
+  }
+
+  /** Delete stored OAuth tokens for a user (disconnect). Idempotent. */
+  async deleteTokens(dbUserId: string): Promise<void> {
+    await this.request(`/oauth_tokens?user_id=eq.${encodeURIComponent(dbUserId)}`, {
+      method: "DELETE",
+      prefer: "return=minimal",
+    });
+  }
+
+  /** Mark the user disconnected; historical NextRep data is kept. */
+  async markDisconnected(dbUserId: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.request(`/users?id=eq.${encodeURIComponent(dbUserId)}`, {
+      method: "PATCH",
+      prefer: "return=minimal",
+      body: { disconnected_at: now, updated_at: now },
+    });
+  }
+
+  /** Delete the user's audit rows (FK is ON DELETE SET NULL, so do this first). */
+  async deleteAuditForUser(dbUserId: string): Promise<void> {
+    await this.request(`/audit_log?user_id=eq.${encodeURIComponent(dbUserId)}`, {
+      method: "DELETE",
+      prefer: "return=minimal",
+    });
+  }
+
+  /** Delete webhook events recorded under a Hevy user id / username. */
+  async deleteWebhookEventsForHevyUser(hevyUserId: string): Promise<void> {
+    await this.request(
+      `/webhook_events?hevy_user_id=eq.${encodeURIComponent(hevyUserId)}`,
+      { method: "DELETE", prefer: "return=minimal" },
+    );
+  }
+
+  /**
+   * Delete the users row. oauth_tokens, workout_snapshots, exercise_states
+   * and prescriptions cascade from it. Idempotent.
+   */
+  async deleteUser(dbUserId: string): Promise<void> {
+    await this.request(`/users?id=eq.${encodeURIComponent(dbUserId)}`, {
+      method: "DELETE",
+      prefer: "return=minimal",
+    });
+  }
+
   /**
    * Conditional lock claim: succeeds only if refresh_locked_until is null or
    * expired. Returns the lock value we set, or null if another holder owns it.
@@ -488,6 +548,120 @@ export async function refreshBundle(options: RefreshOptions): Promise<HevyTokenB
     // Holder may have died; loop retries the claim (lock TTL bounds this).
   }
   throw new RefreshContendedError();
+}
+
+export type DisconnectMode = "disconnect" | "delete";
+
+/**
+ * Validate a disconnect/delete request body. Only `mode` + explicit
+ * `confirm: true` are honoured; any client-supplied user id is ignored —
+ * identity always comes from the encrypted session cookie.
+ */
+export function parseDisconnectRequest(body: unknown): { mode: DisconnectMode } | null {
+  if (typeof body !== "object" || body === null) return null;
+  const record = body as Record<string, unknown>;
+  if (record.confirm !== true) return null;
+  if (record.mode !== "disconnect" && record.mode !== "delete") return null;
+  return { mode: record.mode };
+}
+
+/**
+ * Disconnect or delete the session user's NextRep data.
+ *
+ * - disconnect: stored OAuth tokens are deleted and users.disconnected_at is
+ *   set; historical NextRep data (snapshots, prescriptions, audit) is kept.
+ * - delete: audit rows and webhook events are removed first (audit FK is
+ *   ON DELETE SET NULL), then the users row, cascading tokens, snapshots,
+ *   exercise states and prescriptions. Hevy itself is never touched.
+ * - No Supabase configured: nothing persisted, caller just clears the cookie
+ *   and reports persisted:false honestly.
+ *
+ * Every step is idempotent, so retrying after a partial failure (or with a
+ * session whose data is already gone) succeeds instead of erroring.
+ * DB failures propagate as SupabaseError (status only) so the caller can
+ * keep the session cookie and let the user retry.
+ */
+export async function performDisconnect(options: {
+  bundle: HevyTokenBundle;
+  mode: DisconnectMode;
+  store: SupabaseStore | null;
+}): Promise<{ persisted: boolean }> {
+  const { bundle, mode, store } = options;
+  if (!store) return { persisted: false };
+
+  const identities = new Set<string>();
+  if (bundle.userId) identities.add(bundle.userId);
+  if (bundle.username) identities.add(bundle.username);
+
+  let dbUserId = bundle.dbUserId ?? null;
+  if (!dbUserId) {
+    for (const identity of identities) {
+      dbUserId = await store.findUserId(identity);
+      if (dbUserId) break;
+    }
+  }
+  if (dbUserId) {
+    const row = await store.getUserIdentity(dbUserId).catch(() => null);
+    if (row?.hevyUserId) identities.add(row.hevyUserId);
+    if (row?.username) identities.add(row.username);
+  }
+
+  if (mode === "disconnect") {
+    if (dbUserId) {
+      await store.deleteTokens(dbUserId);
+      await store.markDisconnected(dbUserId);
+      await store.insertAudit(dbUserId, "disconnect", {});
+    }
+    return { persisted: true };
+  }
+
+  // delete: audit + webhook rows first, then the users row (cascade).
+  if (dbUserId) await store.deleteAuditForUser(dbUserId);
+  for (const identity of identities) {
+    await store.deleteWebhookEventsForHevyUser(identity);
+  }
+  if (dbUserId) await store.deleteUser(dbUserId);
+  return { persisted: true };
+}
+
+export interface DisconnectOutcome {
+  status: number;
+  body: Record<string, unknown>;
+  clearCookie: boolean;
+}
+
+/**
+ * Full disconnect/delete decision logic, kept pure for tests: the route only
+ * supplies the parsed body, the session bundle (null without a valid cookie)
+ * and the store, then applies status/body/cookie clearing.
+ */
+export async function handleDisconnectRequest(options: {
+  body: unknown;
+  bundle: HevyTokenBundle | null;
+  store: SupabaseStore | null;
+}): Promise<DisconnectOutcome> {
+  const parsed = parseDisconnectRequest(options.body);
+  if (!parsed) {
+    return { status: 400, body: { ok: false, error: "invalid-request" }, clearCookie: false };
+  }
+  if (!options.bundle) {
+    return { status: 401, body: { ok: false, error: "no-session" }, clearCookie: false };
+  }
+  try {
+    const { persisted } = await performDisconnect({
+      bundle: options.bundle,
+      mode: parsed.mode,
+      store: options.store,
+    });
+    return {
+      status: 200,
+      body: { ok: true, mode: parsed.mode, persisted },
+      clearCookie: true,
+    };
+  } catch {
+    // Keep the session cookie so the user can retry; steps are idempotent.
+    return { status: 502, body: { ok: false, error: "disconnect-failed" }, clearCookie: false };
+  }
 }
 
 /** Webhook idempotency: Supabase unique insert, local store fallback. */

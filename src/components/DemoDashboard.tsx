@@ -115,6 +115,7 @@ export function DemoDashboard({
   const [state, setState] = useState<ImportState>(
     hasSession || oauthStatus === "connected" ? { kind: "loading" } : { kind: "idle" },
   );
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasSession && oauthStatus !== "connected") return;
@@ -205,11 +206,30 @@ export function DemoDashboard({
           demo, riprova ricaricando la pagina.
         </div>
       )}
+      {accountNotice && (
+        <div className="notice success" role="status">{accountNotice}</div>
+      )}
       {(oauthStatus === "denied" || oauthStatus === "invalid-state" || oauthStatus === "token-error") && (
         <div className="notice warning" role="status">Collegamento Hevy non completato ({oauthStatus}). Nessun dato è stato modificato.</div>
       )}
 
       <DashboardView data={data} />
+
+      <AccountActions
+        enabled={state.kind === "real" || state.kind === "empty"}
+        onDone={(mode, persisted) => {
+          setState({ kind: "idle" });
+          setAccountNotice(
+            mode === "delete"
+              ? persisted
+                ? "Dati NextRep cancellati e Hevy disconnesso. Allenamenti e routine su Hevy sono intatti; sotto vedi la demo."
+                : "Sessione chiusa. Nessun database configurato, quindi non c'erano dati NextRep salvati da cancellare; sotto vedi la demo."
+              : persisted
+                ? "Hevy disconnesso: token salvati rimossi, storico NextRep conservato. Allenamenti e routine su Hevy sono intatti; sotto vedi la demo."
+                : "Sessione chiusa. Nessun database configurato, quindi nessun token era salvato lato server; sotto vedi la demo.",
+          );
+        }}
+      />
 
       <p className="foot">
         {data.mode === "real"
@@ -464,5 +484,122 @@ function DashboardView({ data }: { data: DashboardData }) {
         </section>
       )}
     </>
+  );
+}
+
+type AccountMode = "disconnect" | "delete";
+
+function AccountActions({
+  enabled,
+  onDone,
+}: {
+  enabled: boolean;
+  onDone: (mode: AccountMode, persisted: boolean) => void;
+}) {
+  const [pending, setPending] = useState<AccountMode | null>(null);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (mode: AccountMode) => {
+    setWorking(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/hevy/disconnect", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode, confirm: true }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { ok: true; mode: AccountMode; persisted: boolean }
+        | { ok: false; error?: string }
+        | null;
+      if (response.ok && payload?.ok) {
+        setPending(null);
+        onDone(payload.mode, payload.persisted);
+      } else {
+        setError(
+          "Operazione non riuscita: nessun dato è stato cancellato in modo parziale non recuperabile, puoi riprovare.",
+        );
+      }
+    } catch {
+      setError("Operazione non riuscita per un problema di rete. Puoi riprovare.");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <section className="card" aria-label="Account Hevy" style={{ marginTop: 18 }}>
+      <div className="eyebrow">Account Hevy</div>
+      <p className="muted">
+        <strong>Disconnetti Hevy</strong> rimuove i token salvati da NextRep e chiude la
+        sessione, conservando lo storico NextRep (verdetti e prescrizioni).{" "}
+        <strong>Cancella i miei dati NextRep</strong> elimina tutto ciò che NextRep ha
+        salvato su di te. In entrambi i casi allenamenti e routine su Hevy restano intatti.
+      </p>
+      {!enabled && (
+        <p className="muted">
+          In demo non c&apos;è nessun account collegato: collega Hevy per usare queste azioni.
+        </p>
+      )}
+      {pending === null ? (
+        <p className="actions">
+          <button
+            className="btn"
+            disabled={!enabled || working}
+            onClick={() => setPending("disconnect")}
+          >
+            Disconnetti Hevy
+          </button>
+          <button
+            className="btn reject"
+            disabled={!enabled || working}
+            onClick={() => setPending("delete")}
+          >
+            Cancella i miei dati NextRep
+          </button>
+        </p>
+      ) : (
+        <div aria-live="polite">
+          <p>
+            {pending === "disconnect" ? (
+              <>
+                <strong>Confermi la disconnessione?</strong> I token Hevy salvati da NextRep
+                verranno rimossi e la sessione chiusa. Lo storico NextRep resta conservato e
+                potrai ricollegarti quando vuoi. Su Hevy non cambia nulla.
+              </>
+            ) : (
+              <>
+                <strong>Confermi la cancellazione definitiva?</strong> Tutti i dati salvati da
+                NextRep (token, storico, prescrizioni, audit) verranno eliminati e la sessione
+                chiusa. Allenamenti e routine su Hevy restano intatti, ma lo storico NextRep
+                non sarà recuperabile.
+              </>
+            )}
+          </p>
+          <p className="actions">
+            <button
+              className={pending === "delete" ? "btn reject" : "btn approve"}
+              disabled={working}
+              onClick={() => run(pending)}
+            >
+              {working
+                ? "Operazione in corso…"
+                : pending === "disconnect"
+                  ? "Conferma disconnessione"
+                  : "Conferma cancellazione definitiva"}
+            </button>
+            <button className="btn" disabled={working} onClick={() => setPending(null)}>
+              Annulla
+            </button>
+          </p>
+        </div>
+      )}
+      {error && (
+        <p className="muted" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
