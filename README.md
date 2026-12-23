@@ -12,12 +12,15 @@ This repository currently contains a local MVP:
 
 - demo mode based on the 21 Dec 2026 verdict, with verdict / evidence / diff
   approve-reject screens;
+- real Hevy import for a connected account: server-only paginated workout and
+  routine fetch, defensive normalization, deterministic verdict on the real
+  history and a local routine-diff preview (implemented locally 23 Dec 2026,
+  awaiting deploy and live payload verification; no Hevy writes);
 - deterministic TypeScript progression engine with tests;
 - Hevy OAuth authorize, callback and refresh route structure;
 - Hevy webhook route with HMAC verification and local idempotency;
 - Supabase Postgres schema for production persistence;
-- no real credentials, no Hevy writes and no deployment performed by this code
-  as committed.
+- no real credentials and no Hevy writes in this code as committed.
 
 ## Run locally
 
@@ -126,6 +129,10 @@ src/lib/engine.ts                        Deterministic metrics/classification/di
 src/lib/config.ts                        Server env validation and scopes
 src/lib/crypto.ts                        AES-256-GCM and HMAC helpers
 src/lib/hevy-oauth.ts                    Authorize URL, token exchange, refresh
+src/lib/hevy-client.ts                   Server-only paginated Hevy API client
+src/lib/hevy-import.ts                   Payload normalization + verdict builder
+src/lib/hevy-session.ts                  Encrypted session cookie helpers
+src/app/api/hevy/import/route.ts         Real import endpoint (no tokens out)
 src/lib/webhook-store.ts                 Local MVP webhook idempotency
 src/app/api/hevy/connect/route.ts        OAuth start + signed state cookie
 src/app/api/hevy/callback/route.ts       State check + server token exchange
@@ -161,17 +168,16 @@ supabase/schema.sql                      Production tables, indexes and RLS
 
 ## What remains before a real Hevy Labs submission
 
-1. Deploy HTTPS on Vercel and register the Hevy OAuth app with exact URLs.
+1. Deploy the local real-import build and verify live Hevy payload shapes,
+   refresh rotation and the verdict on the owner's connected history.
 2. Move token/session and webhook storage to Supabase with per-user refresh
    locking.
-3. Import workouts and routines through OAuth, normalize payloads and run the
-   engine on real histories.
-4. Implement routine-copy creation through Hevy only after explicit approval,
+3. Implement routine-copy creation through Hevy only after explicit approval,
    with read-back verification and audit logging.
-5. Process queued webhook events and verify prescription outcomes after the
+4. Process queued webhook events and verify prescription outcomes after the
    next comparable workout.
-6. Add disconnect/data deletion, privacy policy and support page.
-7. Test from a clean browser with non-owner Hevy accounts, including sparse
+5. Add disconnect/data deletion, privacy policy and support page.
+6. Test from a clean browser with non-owner Hevy accounts, including sparse
    histories.
-8. Prepare the public repository, live link, three screenshots and Labs form
+7. Prepare the public repository, live link, three screenshots and Labs form
    copy without any secret material.

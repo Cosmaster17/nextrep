@@ -17,6 +17,7 @@ interface HevyTokenResponse {
   user_id?: string;
   username?: string;
   profile_picture?: string;
+  profile_pic?: string;
   scope?: string;
 }
 
@@ -53,7 +54,7 @@ async function requestTokens(config: HevyConfig, body: URLSearchParams): Promise
     expiresAt: new Date(Date.now() + (data.expires_in ?? 3600) * 1000).toISOString(),
     userId: data.user_id,
     username: data.username,
-    profilePicture: data.profile_picture,
+    profilePicture: data.profile_picture ?? data.profile_pic,
     scope: data.scope,
   };
 }

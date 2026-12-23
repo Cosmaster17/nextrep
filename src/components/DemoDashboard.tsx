@@ -1,14 +1,18 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { demoHistories, demoRoutine, demoSummary } from "@/lib/demo-data";
 import {
   assessExercise,
   buildRoutineCopy,
   proposeChanges,
   type ChangeDecision,
+  type ExerciseAssessment,
   type ExerciseSet,
+  type Routine,
+  type RoutineChange,
 } from "@/lib/engine";
+import type { HevyImportResult, ImportSummary } from "@/lib/hevy-import";
 
 type Tab = "prove" | "diff" | "ciclo";
 
@@ -28,17 +32,120 @@ function formatSets(sets: ExerciseSet[]): string {
     : sets.map((set) => `${set.weightKg}×${set.reps}`).join(", ");
 }
 
-export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
-  const [tab, setTab] = useState<Tab>("prove");
-  const [decisions, setDecisions] = useState<Record<string, ChangeDecision>>({});
-  const assessments = useMemo(() => demoHistories.map(assessExercise), []);
-  const changes = useMemo(() => proposeChanges(demoHistories, demoRoutine), []);
-  const copy = useMemo(
-    () => buildRoutineCopy(demoRoutine, changes, decisions),
-    [changes, decisions],
+interface DashboardData {
+  mode: "demo" | "real";
+  badge: string;
+  headline: string;
+  subline: string;
+  summary: ImportSummary;
+  assessments: ExerciseAssessment[];
+  routine: Routine | null;
+  changes: RoutineChange[];
+  routineSource?: HevyImportResult["routineSource"];
+  importedWorkouts?: number;
+  importedRoutines?: number;
+  username?: string;
+}
+
+const demoData: DashboardData = {
+  mode: "demo",
+  badge: "Demo · verdetto 21 dic 2026",
+  headline: "Seduta in progresso.\nDue esercizi sono pronti a salire.",
+  subline: `${demoSummary.title} · ${demoSummary.dateLabel} · confronto con la seduta B dell’11 dicembre.`,
+  summary: {
+    latestTitle: demoSummary.title,
+    latestDateLabel: demoSummary.dateLabel,
+    reps: demoSummary.reps,
+    previousReps: demoSummary.previousReps,
+    volumeKg: demoSummary.volumeKg,
+    previousVolumeKg: demoSummary.previousVolumeKg,
+    sets: demoSummary.sets,
+    downCount: 0,
+    readyCount: 2,
+    mission: demoSummary.mission,
+  },
+  assessments: demoHistories.map(assessExercise),
+  routine: demoRoutine,
+  changes: proposeChanges(demoHistories, demoRoutine),
+};
+
+function realData(result: HevyImportResult): DashboardData | null {
+  if (!result.summary) return null;
+  const ready = result.summary.readyCount;
+  return {
+    mode: "real",
+    badge: `Hevy collegato · ${result.importedWorkouts} allenamenti importati`,
+    headline:
+      ready > 0
+        ? `Ultima seduta analizzata.\n${ready} ${ready === 1 ? "esercizio è pronto" : "esercizi sono pronti"} a salire.`
+        : "Ultima seduta analizzata.\nNessuna progressione forzata.",
+    subline: `${result.summary.latestTitle} · ${result.summary.latestDateLabel}${
+      result.summary.previousReps !== null
+        ? " · confronto con la precedente seduta omonima"
+        : " · prima seduta omonima importata"
+    }`,
+    summary: result.summary,
+    assessments: result.assessments,
+    routine: result.routine,
+    changes: result.changes,
+    routineSource: result.routineSource,
+    importedWorkouts: result.importedWorkouts,
+    importedRoutines: result.importedRoutines,
+    username: result.username,
+  };
+}
+
+type ImportState =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "real"; data: DashboardData }
+  | { kind: "empty"; importedWorkouts: number }
+  | { kind: "expired" }
+  | { kind: "error" };
+
+export function DemoDashboard({
+  oauthStatus,
+  hasSession,
+}: {
+  oauthStatus?: string;
+  hasSession?: boolean;
+}) {
+  const [state, setState] = useState<ImportState>(
+    hasSession || oauthStatus === "connected" ? { kind: "loading" } : { kind: "idle" },
   );
-  const approved = changes.filter((change) => decisions[change.id] === "approved");
-  const rejected = changes.filter((change) => decisions[change.id] === "rejected");
+
+  useEffect(() => {
+    if (!hasSession && oauthStatus !== "connected") return;
+    let cancelled = false;
+    fetch("/api/hevy/import", { cache: "no-store" })
+      .then(async (response) => {
+        const payload = (await response.json().catch(() => null)) as
+          | (HevyImportResult & { ok: true })
+          | { ok: false; error?: string }
+          | null;
+        if (cancelled) return;
+        if (response.ok && payload?.ok) {
+          const data = realData(payload);
+          setState(
+            data
+              ? { kind: "real", data }
+              : { kind: "empty", importedWorkouts: payload.importedWorkouts },
+          );
+        } else if (response.status === 401) {
+          setState({ kind: "expired" });
+        } else {
+          setState({ kind: "error" });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setState({ kind: "error" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSession, oauthStatus]);
+
+  const data = state.kind === "real" ? state.data : demoData;
 
   return (
     <main className="wrap">
@@ -51,8 +158,13 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
           </div>
         </div>
         <div className="top-actions">
-          <span className="badge">Demo · verdetto 21 dic 2026</span>
-          <a className="connect" href="/api/hevy/connect">Connect Hevy</a>
+          <span className="badge">
+            {state.kind === "loading" ? "Import Hevy in corso…" : data.badge}
+            {data.mode === "real" && data.username ? ` · @${data.username}` : ""}
+          </span>
+          {data.mode !== "real" && (
+            <a className="connect" href="/api/hevy/connect">Connect Hevy</a>
+          )}
         </div>
       </header>
 
@@ -62,30 +174,106 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
           <code> .env.local</code> per attivare il collegamento reale.
         </div>
       )}
-      {oauthStatus === "connected" && (
-        <div className="notice success" role="status">Hevy collegato. Import e analisi reale sono il prossimo step server.</div>
+      {state.kind === "loading" && (
+        <div className="notice" role="status">
+          Hevy collegato: sto importando allenamenti e routine per il verdetto reale…
+        </div>
+      )}
+      {state.kind === "real" && (
+        <div className="notice success" role="status">
+          Dati reali importati da Hevy: {data.importedWorkouts} allenamenti, {data.importedRoutines}{" "}
+          routine. Nessuna scrittura su Hevy: le modifiche restano anteprima finché non le approvi.
+        </div>
+      )}
+      {state.kind === "empty" && (
+        <div className="notice warning" role="status">
+          Hevy collegato, ma nessun allenamento importabile trovato ({state.importedWorkouts}{" "}
+          importati). Salva una seduta su Hevy e ricarica: sotto vedi la demo.
+        </div>
+      )}
+      {state.kind === "expired" && (
+        <div className="notice warning" role="status">
+          Sessione Hevy scaduta o non valida. Ricollega Hevy per vedere il verdetto reale; sotto
+          resta la demo.
+        </div>
+      )}
+      {state.kind === "error" && (
+        <div className="notice warning" role="status">
+          Import Hevy non riuscito in questo momento. Nessun dato è stato modificato; sotto resta la
+          demo, riprova ricaricando la pagina.
+        </div>
       )}
       {(oauthStatus === "denied" || oauthStatus === "invalid-state" || oauthStatus === "token-error") && (
         <div className="notice warning" role="status">Collegamento Hevy non completato ({oauthStatus}). Nessun dato è stato modificato.</div>
       )}
 
+      <DashboardView data={data} />
+
+      <p className="foot">
+        {data.mode === "real"
+          ? "Verdetto calcolato dal motore deterministico sui tuoi dati Hevy importati. Token solo lato server, nessuna chiamata Hevy dal frontend e nessuna scrittura senza approvazione. "
+          : "Demo per Hevy Labs con dati di esempio. Nessuna chiave API, nessun token e nessuna chiamata Hevy dal frontend. "}
+        <a href="/privacy">Privacy</a>
+      </p>
+    </main>
+  );
+}
+
+function DashboardView({ data }: { data: DashboardData }) {
+  const [tab, setTab] = useState<Tab>("prove");
+  const [decisions, setDecisions] = useState<Record<string, ChangeDecision>>({});
+  const { summary, assessments, routine, changes } = data;
+  const copy = useMemo(
+    () => (routine ? buildRoutineCopy(routine, changes, decisions) : null),
+    [routine, changes, decisions],
+  );
+  const approved = changes.filter((change) => decisions[change.id] === "approved");
+  const rejected = changes.filter((change) => decisions[change.id] === "rejected");
+
+  return (
+    <>
       <section className="hero">
         <article className="card">
-          <div className="eyebrow">Verdetto post-allenamento</div>
-          <h2>Seduta in progresso.<br />Due esercizi sono pronti a salire.</h2>
-          <p><strong>{demoSummary.title}</strong> · {demoSummary.dateLabel} · confronto con la seduta B dell’11 dicembre.</p>
+          <div className="eyebrow">
+            {data.mode === "real" ? "Verdetto reale post-allenamento" : "Verdetto post-allenamento"}
+          </div>
+          <h2>
+            {data.headline.split("\n").map((line) => (
+              <span key={line}>
+                {line}
+                <br />
+              </span>
+            ))}
+          </h2>
+          <p>
+            <strong>{summary.latestTitle}</strong> · {data.subline.split(" · ").slice(1).join(" · ")}
+          </p>
           <div className="stats">
-            <div className="stat"><b>{demoSummary.reps}</b><span>ripetizioni, da {demoSummary.previousReps}</span></div>
-            <div className="stat"><b>{demoSummary.volumeKg.toLocaleString("it-IT")} kg</b><span>volume, da {demoSummary.previousVolumeKg.toLocaleString("it-IT")} kg</span></div>
-            <div className="stat"><b>{demoSummary.sets}</b><span>serie, invariate</span></div>
-            <div className="stat"><b>0</b><span>esercizi in calo</span></div>
+            <div className="stat">
+              <b>{summary.reps}</b>
+              <span>
+                ripetizioni
+                {summary.previousReps !== null ? `, da ${summary.previousReps}` : ""}
+              </span>
+            </div>
+            <div className="stat">
+              <b>{summary.volumeKg.toLocaleString("it-IT")} kg</b>
+              <span>
+                volume
+                {summary.previousVolumeKg !== null
+                  ? `, da ${summary.previousVolumeKg.toLocaleString("it-IT")} kg`
+                  : ""}
+              </span>
+            </div>
+            <div className="stat"><b>{summary.sets}</b><span>serie di lavoro</span></div>
+            <div className="stat"><b>{summary.downCount}</b><span>esercizi in calo</span></div>
           </div>
         </article>
         <aside className="card">
           <div className="eyebrow">Prossima missione</div>
           <div className="mission">
             <p><b>Trasforma uno stallo in progresso.</b></p>
-            <p>{demoSummary.mission}</p>
+            <p>{summary.mission}</p>
           </div>
           <p className="muted">L’agente propone. Tu approvi. Solo dopo la conferma NextRep crea una routine copia in Hevy.</p>
         </aside>
@@ -110,14 +298,29 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
               <p className="muted">Confidenza {assessment.confidence}%{assessment.readyToProgress ? " · pronto a salire" : ""}</p>
             </article>
           ))}
+          {assessments.length === 0 && (
+            <article className="exercise">
+              <h3>Nessun esercizio comparabile</h3>
+              <p className="proof">L’ultima seduta non contiene serie di lavoro con ripetizioni valide.</p>
+            </article>
+          )}
         </section>
       )}
 
       {tab === "diff" && (
         <section className="card" aria-label="Diff routine">
-          <div className="eyebrow">Prossima seduta B · anteprima modifiche</div>
+          <div className="eyebrow">
+            {routine ? `Routine: ${routine.title}` : "Diff routine"}
+            {data.mode === "real" && data.routineSource === "latest-workout"
+              ? " · ricostruita dall’ultima seduta"
+              : ""}
+          </div>
           <h2>Approva solo ciò che vuoi cambiare</h2>
-          <p className="muted">Simulazione locale generata dal motore deterministico. Nessun pulsante chiama Hevy.</p>
+          <p className="muted">
+            {data.mode === "real"
+              ? "Anteprima locale generata dal motore deterministico sui dati importati. Approvare qui non scrive ancora su Hevy."
+              : "Simulazione locale generata dal motore deterministico. Nessun pulsante chiama Hevy."}
+          </p>
           <div className="diff">
             {changes.map((change) => {
               const decision = decisions[change.id] ?? "pending";
@@ -136,11 +339,22 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
                 </article>
               );
             })}
+            {changes.length === 0 && (
+              <article className="change">
+                <div>
+                  <h3>Nessuna micro-modifica proposta</h3>
+                  <p className="proof">
+                    Nessun esercizio della routine è in pilota automatico con confidenza sufficiente:
+                    NextRep osserva e consolida, senza forzare progressioni.
+                  </p>
+                </div>
+              </article>
+            )}
           </div>
           <div className="summary" aria-live="polite">
             {copy ? (
               <><strong>Anteprima locale:</strong> creerei “{copy.title}” con {approved.map((change) => change.exerciseName).join(", ")}.
-              {rejected.length > 0 && <> Rifiutate: {rejected.map((change) => change.exerciseName).join(", ")}.</>} Nessuna scrittura reale su Hevy.</>
+              {rejected.length > 0 && <> Rifiutate: {rejected.map((change) => change.exerciseName).join(", ")}.</>} Nessuna scrittura reale su Hevy in questa fase.</>
             ) : (
               <><strong>Routine copia non ancora creata.</strong> Approva almeno una modifica per vedere l’anteprima finale.</>
             )}
@@ -151,7 +365,7 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
       {tab === "ciclo" && (
         <section className="flow" aria-label="Circuito agente">
           {[
-            ["01 Osserva", "Webhook Hevy quando salvi un allenamento."],
+            ["01 Osserva", "Import Hevy di allenamenti e routine, poi webhook a ogni salvataggio."],
             ["02 Decide", "Motore deterministico + AI vincolata da limiti sicuri."],
             ["03 Propone", "Prove, confidenza e diff leggibile."],
             ["04 Agisce", "Routine copia solo dopo la tua conferma."],
@@ -161,11 +375,6 @@ export function DemoDashboard({ oauthStatus }: { oauthStatus?: string }) {
           ))}
         </section>
       )}
-
-      <p className="foot">
-        Demo per Hevy Labs con dati di esempio. Nessuna chiave API, nessun token e nessuna chiamata Hevy dal frontend.{" "}
-        <a href="/privacy">Privacy</a>
-      </p>
-    </main>
+    </>
   );
 }
